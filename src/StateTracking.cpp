@@ -236,11 +236,19 @@ static void on_init_command_list(command_list* cmd_list) {
     deviceState.cmd_lists.emplace(cmd_list);
 }
 static void on_destroy_command_list(command_list* cmd_list) {
-    cmd_list->destroy_private_data<state_tracking>();
-
+    // Remove the command list from the tracked set *before* destroying its
+    // private data, and do the erase under cmd_list_mutex. Otherwise there is
+    // a window where on_destroy_pipeline (which iterates cmd_lists under a
+    // shared lock) can observe this command list still in the set but with its
+    // state_tracking private data already freed, then dereference null
+    // (crash: read at +0x20 of a null state_tracking).
     auto& deviceState = cmd_list->get_device()->get_private_data<DeviceStateTracking>();
-    std::unique_lock<std::shared_mutex> lock(deviceState.cmd_list_mutex);
-    deviceState.cmd_lists.erase(cmd_list);
+    {
+        std::unique_lock<std::shared_mutex> lock(deviceState.cmd_list_mutex);
+        deviceState.cmd_lists.erase(cmd_list);
+    }
+
+    cmd_list->destroy_private_data<state_tracking>();
 }
 
 static void on_bind_render_targets_and_depth_stencil(command_list* cmd_list, uint32_t count, const resource_view* rtvs, resource_view dsv) {
@@ -263,7 +271,15 @@ static void on_destroy_pipeline(device* device, pipeline pipeline) {
     std::shared_lock<std::shared_mutex> lock(deviceState.cmd_list_mutex);
 
     for (const auto& cmd_list : deviceState.cmd_lists) {
-        auto& state = cmd_list->get_private_data<state_tracking>();
+        // Defensive guard: get_private_data<T>() returns *(T*)nullptr when no
+        // data is attached. If a command list is in the set without its
+        // state_tracking data (e.g. a lost teardown race, or Wine event
+        // ordering), skip it instead of dereferencing null.
+        uint64_t res = 0;
+        cmd_list->get_private_data(reinterpret_cast<const uint8_t*>(&__uuidof(state_tracking)), &res);
+        if (res == 0)
+            continue;
+        auto& state = *reinterpret_cast<state_tracking*>(static_cast<uintptr_t>(res));
 
         for (uint32_t s = 0; s < ALL_PIPELINE_STAGES_SIZE; s++) {
             if (state.current_pipeline[s] == pipeline) {

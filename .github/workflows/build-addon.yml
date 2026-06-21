@@ -1,0 +1,39 @@
+name: Build patched addon (x64)
+
+# Builds the x64 Release .addon64 and uploads it as an artifact so it can be
+# downloaded and dropped into ~/.xlcore/ffxiv/game/ on the Linux/XLCore box.
+# Triggers on the fix branch and on manual dispatch.
+
+on:
+  push:
+    branches: [ "fix/destroy-pipeline-null-deref" ]
+  workflow_dispatch:
+
+env:
+  SOLUTION_FILE_PATH: src/ReshadeEffectShaderToggler.sln
+  BUILD_CONFIGURATION: Release
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-2022
+
+    steps:
+    - uses: actions/checkout@v4
+      with:
+        submodules: 'recursive'
+
+    - name: Add MSBuild to PATH
+      uses: microsoft/setup-msbuild@v2
+
+    - name: Build x64 Release
+      run: msbuild /m /property:Platform=x64 /p:Configuration=${{ env.BUILD_CONFIGURATION }} ${{ env.SOLUTION_FILE_PATH }}
+
+    - name: Upload addon64
+      uses: actions/upload-artifact@v4
+      with:
+        name: ReshadeEffectShaderToggler-addon64-x64-Release
+        path: src/x64/Release/ReshadeEffectShaderToggler.addon64
+        if-no-files-found: error
